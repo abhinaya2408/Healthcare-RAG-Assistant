@@ -1,5 +1,4 @@
 import os
-import shutil
 import streamlit as st
 
 from dotenv import load_dotenv
@@ -20,17 +19,13 @@ from langchain_community.vectorstores import FAISS
 
 from langchain_groq import ChatGroq
 
-from langchain.memory import (
-    ConversationBufferMemory
+from sentence_transformers import (
+    CrossEncoder
 )
 
-from langchain.chains import (
-    ConversationalRetrievalChain
-)
-
-# =========================
-# LOAD ENV
-# =========================
+# ==================================================
+# LOAD ENV VARIABLES
+# ==================================================
 
 load_dotenv()
 
@@ -38,155 +33,72 @@ groq_api_key = os.getenv(
     "GROQ_API_KEY"
 )
 
-# =========================
+# ==================================================
 # PAGE CONFIG
-# =========================
+# ==================================================
 
 st.set_page_config(
     page_title="Healthcare RAG Assistant",
     layout="wide"
 )
 
-# =========================
-# SIDEBAR
-# =========================
-
-with st.sidebar:
-
-    st.header(
-        "Healthcare RAG Assistant"
-    )
-
-    st.write(
-        "Ask questions from healthcare PDFs."
-    )
-
-    if st.button("Clear Chat"):
-
-        st.session_state.messages = []
-
-        st.rerun()
-
-# =========================
+# ==================================================
 # TITLE
-# =========================
+# ==================================================
 
 st.title(
-    "Healthcare RAG Assistant"
+    "🏥 Healthcare RAG Assistant"
 )
 
-st.info(
+st.markdown(
     """
-Example Questions:
-
-• What are symptoms of dengue?
-• How is diabetes diagnosed?
-• Compare malaria and dengue symptoms.
-• What treatment is recommended for hypertension?
+Ask healthcare-related questions based on uploaded healthcare documents using an advanced 6-stage RAG pipeline.
 """
 )
 
-# =========================
-# VECTOR DB PATH
-# =========================
+# ==================================================
+# EXAMPLE QUESTIONS
+# ==================================================
 
-VECTOR_DB_PATH = "vectorstore"
+with st.expander("💡 Example Questions"):
 
-# =========================
-# PDF UPLOAD
-# =========================
-
-uploaded_files = st.file_uploader(
-    "Upload Healthcare PDFs",
-    type="pdf",
-    accept_multiple_files=True
-)
-
-if uploaded_files:
-
-    os.makedirs(
-        "uploads",
-        exist_ok=True
+    st.markdown(
+        """
+- What are symptoms of dengue?
+- How is diabetes diagnosed?
+- Compare malaria and dengue symptoms.
+- What treatment is recommended for hypertension?
+"""
     )
 
-    # Check if new upload exists
-
-    new_upload = False
-
-    for uploaded_file in uploaded_files:
-
-        save_path = os.path.join(
-            "uploads",
-            uploaded_file.name
-        )
-
-        # Save only if file is new
-
-        if not os.path.exists(save_path):
-
-            with open(save_path, "wb") as f:
-
-                f.write(uploaded_file.read())
-
-            new_upload = True
-
-    # Refresh vector DB only for new uploads
-
-    if new_upload:
-
-        if os.path.exists(VECTOR_DB_PATH):
-
-            shutil.rmtree(VECTOR_DB_PATH)
-
-        st.cache_resource.clear()
-
-        st.success(
-            "New PDFs uploaded and vector database refreshed!"
-        )
-
-    else:
-
-        st.info(
-            "Using existing vector database."
-        )
-
-# =========================
-# DOCUMENT FILTER
-# =========================
-
-upload_folder = "uploads"
-
-available_pdfs = []
-
-if os.path.exists(upload_folder):
-
-    available_pdfs = [
-        file
-        for file in os.listdir(upload_folder)
-        if file.endswith(".pdf")
-    ]
-
-selected_pdf = st.selectbox(
-    "Select Document",
-    ["All Documents"] + available_pdfs
-)
-
-# =========================
-# EMBEDDINGS
-# =========================
+# ==================================================
+# EMBEDDING MODEL
+# ==================================================
 
 embeddings = HuggingFaceEmbeddings(
     model_name="sentence-transformers/all-MiniLM-L6-v2"
 )
 
-# =========================
-# VECTORSTORE
-# =========================
+# ==================================================
+# RERANKER MODEL
+# ==================================================
+
+reranker = CrossEncoder(
+    'cross-encoder/ms-marco-MiniLM-L-6-v2'
+)
+
+# ==================================================
+# VECTOR DATABASE
+# ==================================================
+
+VECTOR_DB_PATH = "vectorstore"
 
 @st.cache_resource
 def load_vectorstore():
 
-    # Load existing vector DB
+    # ==================================================
+    # LOAD EXISTING VECTORSTORE
+    # ==================================================
 
     if os.path.exists(VECTOR_DB_PATH):
 
@@ -198,13 +110,13 @@ def load_vectorstore():
 
         return vectorstore
 
-    # Create vector DB
+    # ==================================================
+    # LOAD PDF DOCUMENTS
+    # ==================================================
 
     documents = []
 
-    if not os.path.exists(upload_folder):
-
-        os.makedirs(upload_folder)
+    upload_folder = "uploads"
 
     pdf_files = [
         file
@@ -231,7 +143,9 @@ def load_vectorstore():
 
         documents.extend(docs)
 
-    # Text Splitting
+    # ==================================================
+    # CHUNKING
+    # ==================================================
 
     text_splitter = (
         RecursiveCharacterTextSplitter(
@@ -244,7 +158,9 @@ def load_vectorstore():
         documents
     )
 
-    # Create FAISS DB
+    # ==================================================
+    # VECTORSTORE CREATION
+    # ==================================================
 
     vectorstore = FAISS.from_documents(
         split_docs,
@@ -257,9 +173,9 @@ def load_vectorstore():
 
     return vectorstore
 
-# =========================
+# ==================================================
 # LOAD VECTORSTORE
-# =========================
+# ==================================================
 
 with st.spinner(
     "Loading Healthcare Knowledge Base..."
@@ -267,176 +183,299 @@ with st.spinner(
 
     vectorstore = load_vectorstore()
 
-# =========================
-# RETRIEVER WITH FILTER
-# =========================
-
-if selected_pdf == "All Documents":
-
-    retriever = vectorstore.as_retriever(
-        search_kwargs={"k": 3}
-    )
-
-else:
-
-    retriever = vectorstore.as_retriever(
-        search_kwargs={
-            "k": 3,
-            "filter": {
-                "source": selected_pdf
-            }
-        }
-    )
-
-# =========================
-# MEMORY
-# =========================
-
-memory = ConversationBufferMemory(
-    memory_key="chat_history",
-    return_messages=True,
-    output_key="answer"
-)
-
-# =========================
-# LLM
-# =========================
+# ==================================================
+# LOAD LLM
+# ==================================================
 
 llm = ChatGroq(
     groq_api_key=groq_api_key,
     model_name="llama-3.1-8b-instant"
 )
 
-# =========================
-# CONVERSATIONAL CHAIN
-# =========================
+# ==================================================
+# STAGE 1 — QUERY REWRITING
+# ==================================================
 
-conversation_chain = ConversationalRetrievalChain.from_llm(
-    llm=llm,
-    retriever=retriever,
-    memory=memory,
-    return_source_documents=True
-)
+def rewrite_query(query):
 
-# =========================
-# SESSION STATE
-# =========================
+    query = query.strip()
 
-if "messages" not in st.session_state:
+    # ==================================================
+    # SKIP REWRITING FOR SHORT QUERIES
+    # ==================================================
 
-    st.session_state.messages = []
+    if len(query.split()) <= 3:
 
-# =========================
-# DISPLAY CHAT HISTORY
-# =========================
+        return query
 
-for message in st.session_state.messages:
+    rewrite_prompt = f"""
+You are a healthcare query rewriter.
 
-    with st.chat_message(
-        message["role"]
-    ):
+Rewrite ONLY healthcare-related queries
+for better semantic retrieval.
 
-        st.markdown(
-            message["content"]
-        )
+If the query is:
+- unrelated to healthcare
+- unclear
+- technical AI terminology
+- abbreviations/acronyms
 
-# =========================
+then return the original query unchanged.
+
+Rules:
+- Return ONLY the rewritten query
+- Do NOT explain
+- Do NOT expand abbreviations
+- Keep it concise
+
+User Query:
+{query}
+"""
+
+    rewritten_response = llm.invoke(
+        rewrite_prompt
+    )
+
+    return rewritten_response.content.strip()
+
+# ==================================================
+# STAGE 3 — RERANKING
+# ==================================================
+
+def rerank_documents(query, docs):
+
+    pairs = [
+        (query, doc.page_content)
+        for doc in docs
+    ]
+
+    scores = reranker.predict(
+        pairs
+    )
+
+    ranked_docs = sorted(
+        zip(scores, docs),
+        reverse=True
+    )
+
+    return [
+        doc
+        for score, doc in ranked_docs
+    ]
+
+# ==================================================
+# STAGE 4 — REFINEMENT
+# ==================================================
+
+def refine_documents(docs):
+
+    unique_docs = []
+
+    seen = set()
+
+    for doc in docs:
+
+        text = doc.page_content.strip()
+
+        if text not in seen:
+
+            unique_docs.append(doc)
+
+            seen.add(text)
+
+    return unique_docs
+
+# ==================================================
 # CHAT INPUT
-# =========================
+# ==================================================
 
 question = st.chat_input(
-    "Ask a healthcare question"
+    "Ask a healthcare question..."
 )
 
-# =========================
-# ANSWERING
-# =========================
+# ==================================================
+# MAIN PIPELINE
+# ==================================================
 
 if question:
 
-    # Store User Message
-
-    st.session_state.messages.append(
-        {
-            "role": "user",
-            "content": question
-        }
-    )
-
-    # Display User Message
+    # ==================================================
+    # USER MESSAGE
+    # ==================================================
 
     with st.chat_message("user"):
 
-        st.markdown(question)
+        st.write(question)
 
     with st.spinner(
         "Generating answer..."
     ):
 
-        # Conversational Retrieval
+        # ==================================================
+        # STAGE 1 — REWRITE
+        # ==================================================
 
-        response = conversation_chain.invoke(
-            {
-                "question": question
-            }
+        rewritten_query = rewrite_query(
+            question
         )
 
-        answer = response["answer"]
+        # ==================================================
+        # STAGE 2 — RETRIEVE
+        # ==================================================
 
-        source_docs = response[
-            "source_documents"
-        ]
+        retrieved_docs_with_scores = (
+            vectorstore.similarity_search_with_score(
+                rewritten_query,
+                k=5
+            )
+        )
 
-        # Sources
+        # ==================================================
+        # SIMILARITY FILTERING
+        # ==================================================
 
-        sources = list(
-            set(
+        SIMILARITY_THRESHOLD = 5.0
+
+        retrieved_docs = []
+
+        for doc, score in retrieved_docs_with_scores:
+
+            if score <= SIMILARITY_THRESHOLD:
+
+                retrieved_docs.append(doc)
+
+        # ==================================================
+        # FALLBACK TOP RESULT
+        # ==================================================
+
+        if not retrieved_docs and retrieved_docs_with_scores:
+
+            retrieved_docs.append(
+                retrieved_docs_with_scores[0][0]
+            )
+
+        # ==================================================
+        # HANDLE NO DOCUMENTS
+        # ==================================================
+
+        if not retrieved_docs:
+
+            response_text = (
+                "The information is not available "
+                "in the uploaded healthcare documents."
+            )
+
+            sources = []
+
+        else:
+
+            # ==================================================
+            # STAGE 3 — RERANK
+            # ==================================================
+
+            reranked_docs = rerank_documents(
+                rewritten_query,
+                retrieved_docs
+            )
+
+            # ==================================================
+            # STAGE 4 — REFINE
+            # ==================================================
+
+            refined_docs = refine_documents(
+                reranked_docs
+            )
+
+            # ==================================================
+            # STAGE 5 — INSERT CONTEXT
+            # ==================================================
+
+            context = "\n\n".join(
                 [
-                    f"{doc.metadata.get('source')} (Page {doc.metadata.get('page')})"
-                    for doc in source_docs
+                    doc.page_content
+                    for doc in refined_docs
                 ]
             )
-        )
 
-        # Assistant Response
+            sources = list(
+                set(
+                    [
+                        f"{doc.metadata.get('source')} "
+                        f"(Page {doc.metadata.get('page')})"
+                        for doc in refined_docs
+                    ]
+                )
+            )
 
-        with st.chat_message(
-            "assistant"
-        ):
+            prompt = f"""
+You are a healthcare AI assistant.
 
-            response_placeholder = st.empty()
+Answer ONLY from the given context.
 
-            full_response = ""
+If information is unavailable,
+say exactly:
 
-            # Streaming Response
+The information is not available in the uploaded healthcare documents.
 
-            for word in answer.split():
+Context:
+{context}
 
-                full_response += word + " "
+Question:
+{question}
+"""
 
-                response_placeholder.markdown(
-                    full_response + "▌"
+            # ==================================================
+            # STAGE 6 — GENERATE
+            # ==================================================
+
+            response = llm.invoke(
+                prompt
+            )
+
+            response_text = response.content
+
+            # ==================================================
+            # REMOVE SOURCES IF NO VALID ANSWER
+            # ==================================================
+
+            if "not available" in response_text.lower():
+
+                sources = []
+
+    # ==================================================
+    # ASSISTANT RESPONSE
+    # ==================================================
+
+    with st.chat_message("assistant"):
+
+        st.write(response_text)
+
+        # ==================================================
+        # SHOW REWRITTEN QUERY ONLY IF CHANGED
+        # ==================================================
+
+        if rewritten_query.lower() != question.lower():
+
+            with st.expander(
+                "🔄 View Rewritten Query"
+            ):
+
+                st.write(
+                    rewritten_query
                 )
 
-            response_placeholder.markdown(
-                full_response
-            )
+        # ==================================================
+        # SHOW SOURCES ONLY IF AVAILABLE
+        # ==================================================
 
-            # Sources
+        if sources:
 
-            st.subheader(
-                "Sources"
-            )
+            with st.expander(
+                "📚 View Sources"
+            ):
 
-            for source in sources:
+                for source in sources:
 
-                st.write(source)
-
-    # Store Assistant Response
-
-    st.session_state.messages.append(
-        {
-            "role": "assistant",
-            "content": answer
-        }
-    )
+                    st.write(
+                        f"• {source}"
+                    )
