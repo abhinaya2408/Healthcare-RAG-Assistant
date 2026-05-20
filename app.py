@@ -1,36 +1,53 @@
 import os
 import streamlit as st
 
-from dotenv import load_dotenv
-
-from langchain_community.document_loaders import (
-    PyPDFLoader
-)
-
-from langchain_text_splitters import (
-    RecursiveCharacterTextSplitter
-)
-
-from langchain_community.embeddings import (
-    HuggingFaceEmbeddings
-)
-
-from langchain_community.vectorstores import FAISS
-
-from langchain_groq import ChatGroq
-
-from sentence_transformers import (
-    CrossEncoder
-)
-
 # ==================================================
-# LOAD ENV VARIABLES
+# IMPORT MODULES
 # ==================================================
 
-load_dotenv()
+from src.loader import (
+    load_documents
+)
 
-groq_api_key = os.getenv(
-    "GROQ_API_KEY"
+from src.splitter import (
+    split_documents
+)
+
+from src.embeddings import (
+    load_embeddings
+)
+
+from src.vectorstore import (
+    load_vectorstore,
+    create_vectorstore
+)
+
+from src.query_rewriter import (
+    rewrite_query
+)
+
+from src.retriever import (
+    retrieve_documents
+)
+
+from src.reranker import (
+    rerank_documents
+)
+
+from src.refiner import (
+    refine_documents
+)
+
+from src.prompt_builder import (
+    build_prompt
+)
+
+from src.llm import (
+    load_llm
+)
+
+from src.config import (
+    VECTOR_DB_PATH
 )
 
 # ==================================================
@@ -72,29 +89,17 @@ with st.expander("💡 Example Questions"):
     )
 
 # ==================================================
-# EMBEDDING MODEL
+# LOAD EMBEDDINGS
 # ==================================================
 
-embeddings = HuggingFaceEmbeddings(
-    model_name="sentence-transformers/all-MiniLM-L6-v2"
-)
+embeddings = load_embeddings()
 
 # ==================================================
-# RERANKER MODEL
+# LOAD VECTORSTORE
 # ==================================================
-
-reranker = CrossEncoder(
-    'cross-encoder/ms-marco-MiniLM-L-6-v2'
-)
-
-# ==================================================
-# VECTOR DATABASE
-# ==================================================
-
-VECTOR_DB_PATH = "vectorstore"
 
 @st.cache_resource
-def load_vectorstore():
+def initialize_vectorstore():
 
     # ==================================================
     # LOAD EXISTING VECTORSTORE
@@ -102,188 +107,40 @@ def load_vectorstore():
 
     if os.path.exists(VECTOR_DB_PATH):
 
-        vectorstore = FAISS.load_local(
-            VECTOR_DB_PATH,
-            embeddings,
-            allow_dangerous_deserialization=True
+        return load_vectorstore(
+            embeddings
         )
 
-        return vectorstore
-
     # ==================================================
-    # LOAD PDF DOCUMENTS
+    # CREATE NEW VECTORSTORE
     # ==================================================
 
-    documents = []
-
-    upload_folder = "uploads"
-
-    pdf_files = [
-        file
-        for file in os.listdir(upload_folder)
-        if file.endswith(".pdf")
-    ]
-
-    for file in pdf_files:
-
-        file_path = os.path.join(
-            upload_folder,
-            file
-        )
-
-        loader = PyPDFLoader(
-            file_path
-        )
-
-        docs = loader.load()
-
-        for doc in docs:
-
-            doc.metadata["source"] = file
-
-        documents.extend(docs)
-
-    # ==================================================
-    # CHUNKING
-    # ==================================================
-
-    text_splitter = (
-        RecursiveCharacterTextSplitter(
-            chunk_size=1000,
-            chunk_overlap=200
-        )
+    documents = load_documents(
+        "uploads"
     )
 
-    split_docs = text_splitter.split_documents(
+    split_docs = split_documents(
         documents
     )
 
-    # ==================================================
-    # VECTORSTORE CREATION
-    # ==================================================
-
-    vectorstore = FAISS.from_documents(
+    vectorstore = create_vectorstore(
         split_docs,
         embeddings
     )
 
-    vectorstore.save_local(
-        VECTOR_DB_PATH
-    )
-
     return vectorstore
-
-# ==================================================
-# LOAD VECTORSTORE
-# ==================================================
 
 with st.spinner(
     "Loading Healthcare Knowledge Base..."
 ):
 
-    vectorstore = load_vectorstore()
+    vectorstore = initialize_vectorstore()
 
 # ==================================================
 # LOAD LLM
 # ==================================================
 
-llm = ChatGroq(
-    groq_api_key=groq_api_key,
-    model_name="llama-3.1-8b-instant"
-)
-
-# ==================================================
-# STAGE 1 — QUERY REWRITING
-# ==================================================
-
-def rewrite_query(query):
-
-    query = query.strip()
-
-    # ==================================================
-    # SKIP REWRITING FOR SHORT QUERIES
-    # ==================================================
-
-    if len(query.split()) <= 3:
-
-        return query
-
-    rewrite_prompt = f"""
-You are a healthcare query rewriter.
-
-Rewrite ONLY healthcare-related queries
-for better semantic retrieval.
-
-If the query is:
-- unrelated to healthcare
-- unclear
-- technical AI terminology
-- abbreviations/acronyms
-
-then return the original query unchanged.
-
-Rules:
-- Return ONLY the rewritten query
-- Do NOT explain
-- Do NOT expand abbreviations
-- Keep it concise
-
-User Query:
-{query}
-"""
-
-    rewritten_response = llm.invoke(
-        rewrite_prompt
-    )
-
-    return rewritten_response.content.strip()
-
-# ==================================================
-# STAGE 3 — RERANKING
-# ==================================================
-
-def rerank_documents(query, docs):
-
-    pairs = [
-        (query, doc.page_content)
-        for doc in docs
-    ]
-
-    scores = reranker.predict(
-        pairs
-    )
-
-    ranked_docs = sorted(
-        zip(scores, docs),
-        reverse=True
-    )
-
-    return [
-        doc
-        for score, doc in ranked_docs
-    ]
-
-# ==================================================
-# STAGE 4 — REFINEMENT
-# ==================================================
-
-def refine_documents(docs):
-
-    unique_docs = []
-
-    seen = set()
-
-    for doc in docs:
-
-        text = doc.page_content.strip()
-
-        if text not in seen:
-
-            unique_docs.append(doc)
-
-            seen.add(text)
-
-    return unique_docs
+llm = load_llm()
 
 # ==================================================
 # CHAT INPUT
@@ -312,10 +169,11 @@ if question:
     ):
 
         # ==================================================
-        # STAGE 1 — REWRITE
+        # STAGE 1 — QUERY REWRITE
         # ==================================================
 
         rewritten_query = rewrite_query(
+            llm,
             question
         )
 
@@ -323,39 +181,13 @@ if question:
         # STAGE 2 — RETRIEVE
         # ==================================================
 
-        retrieved_docs_with_scores = (
-            vectorstore.similarity_search_with_score(
-                rewritten_query,
-                k=5
-            )
+        retrieved_docs = retrieve_documents(
+            vectorstore,
+            rewritten_query
         )
 
         # ==================================================
-        # SIMILARITY FILTERING
-        # ==================================================
-
-        SIMILARITY_THRESHOLD = 5.0
-
-        retrieved_docs = []
-
-        for doc, score in retrieved_docs_with_scores:
-
-            if score <= SIMILARITY_THRESHOLD:
-
-                retrieved_docs.append(doc)
-
-        # ==================================================
-        # FALLBACK TOP RESULT
-        # ==================================================
-
-        if not retrieved_docs and retrieved_docs_with_scores:
-
-            retrieved_docs.append(
-                retrieved_docs_with_scores[0][0]
-            )
-
-        # ==================================================
-        # HANDLE NO DOCUMENTS
+        # HANDLE EMPTY RETRIEVAL
         # ==================================================
 
         if not retrieved_docs:
@@ -407,22 +239,10 @@ if question:
                 )
             )
 
-            prompt = f"""
-You are a healthcare AI assistant.
-
-Answer ONLY from the given context.
-
-If information is unavailable,
-say exactly:
-
-The information is not available in the uploaded healthcare documents.
-
-Context:
-{context}
-
-Question:
-{question}
-"""
+            prompt = build_prompt(
+                context,
+                question
+            )
 
             # ==================================================
             # STAGE 6 — GENERATE
@@ -451,7 +271,7 @@ Question:
         st.write(response_text)
 
         # ==================================================
-        # SHOW REWRITTEN QUERY ONLY IF CHANGED
+        # SHOW REWRITTEN QUERY
         # ==================================================
 
         if rewritten_query.lower() != question.lower():
@@ -465,7 +285,7 @@ Question:
                 )
 
         # ==================================================
-        # SHOW SOURCES ONLY IF AVAILABLE
+        # SHOW SOURCES
         # ==================================================
 
         if sources:
